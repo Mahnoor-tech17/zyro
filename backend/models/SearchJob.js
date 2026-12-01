@@ -14,6 +14,9 @@ const schema = new mongoose.Schema(
     },
     acceptedCount: { type: Number, default: 0 },
     candidatesSeen: { type: Number, default: 0 },
+    inspectedCount: { type: Number, default: 0 },
+    rejections: { type: Object, default: {} }, // wajah -> kitni, jaise { NO_WHATSAPP: 12 }
+    stopReason: { type: String, default: '' }, // EXHAUSTED, REQUEST_CAP, CANDIDATE_CAP
     shortfall: { type: String, default: '' },
     costUsd: { type: Number, default: 0 },
     idempotencyKey: { type: String },

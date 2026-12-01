@@ -26,7 +26,7 @@ async function saveCandidate(c, job) {
 
   if (or.length) {
     const existing = await Business.findOne({ $or: or }, '_id');
-    if (existing) return { id: existing._id, isNew: false };
+    if (existing) return existing._id;
   }
 
   try {
@@ -47,20 +47,22 @@ async function saveCandidate(c, job) {
       sourceType: instagramHandle && !website ? 'SOCIAL' : 'WEBSITE',
       firstJobId: job._id,
     });
-    return { id: b._id, isNew: true };
+    return b._id;
   } catch (err) {
-    if (err.code === 11000) return { id: null, isNew: false }; // race: kisi aur ne abhi daal diya
+    if (err.code === 11000) return null; // race: kisi aur ne abhi daal diya
     throw err;
   }
 }
 
-// Job ke saare shehron mein candidates dhoondo. Business ids ki list wapas deta hai.
-export async function discoverForJob(job) {
+// Ek ek page ke candidates (Business ids ki list) yield karta hai. Orchestrator unhein inspect karta hai
+// aur agar leads kam hon tabhi agla page mangta hai (yahi "yield loop" hai).
+// state mein wajah likhta hai ke discovery kyun ruki: EXHAUSTED, REQUEST_CAP, CANDIDATE_CAP.
+export async function* discoverBatches(job, state = {}) {
   const keyword = keywordFor(job.niche);
   const maxCandidates = MAX_CANDIDATE_MULTIPLIER * job.leadCount;
-  const ids = new Set();
+  const seen = new Set();
   let requests = 0;
-  let stop = false;
+  state.stopReason = 'EXHAUSTED';
 
   for (const cityName of job.cities) {
     const city = await City.findOne({ country: job.country, name: cityName }).sort({ population: -1 });
@@ -68,7 +70,10 @@ export async function discoverForJob(job) {
 
     let pageToken;
     do {
-      if (requests >= MAX_REQUESTS_PER_JOB) { stop = true; break; }
+      if (requests >= MAX_REQUESTS_PER_JOB) {
+        state.stopReason = 'REQUEST_CAP';
+        return;
+      }
 
       const { candidates, nextPageToken } = await provider.search({
         city: { name: city.name, lat: city.lat, lng: city.lng },
@@ -76,25 +81,33 @@ export async function discoverForJob(job) {
         pageToken,
       });
       requests++;
+      state.requests = requests;
 
-      let added = 0;
+      const batch = [];
+      let capped = false;
       for (const c of candidates) {
-        const { id } = await saveCandidate(c, job);
-        if (id && !ids.has(String(id))) {
-          ids.add(String(id));
-          added++;
+        const id = await saveCandidate(c, job);
+        if (id && !seen.has(String(id))) {
+          seen.add(String(id));
+          batch.push(id);
         }
-        if (ids.size >= maxCandidates) { stop = true; break; }
+        if (seen.size >= maxCandidates) {
+          capped = true;
+          break;
+        }
       }
-      await SearchJob.findByIdAndUpdate(job._id, {
-        $inc: { candidatesSeen: added, costUsd: COST_PER_REQUEST_USD },
-      });
 
+      await SearchJob.updateOne(
+        { _id: job._id },
+        { $inc: { candidatesSeen: batch.length, costUsd: COST_PER_REQUEST_USD } }
+      );
+
+      if (batch.length) yield batch;
+      if (capped) {
+        state.stopReason = 'CANDIDATE_CAP';
+        return;
+      }
       pageToken = nextPageToken;
-    } while (pageToken && !stop);
-
-    if (stop) break;
+    } while (pageToken);
   }
-
-  return [...ids];
 }
