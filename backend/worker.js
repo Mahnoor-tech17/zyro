@@ -3,6 +3,7 @@ import { Worker } from 'bullmq';
 import { connection } from './queue.js';
 import { connectDB } from './models/db.js';
 import SearchJob from './models/SearchJob.js';
+import { discoverForJob } from './workers/discovery/discover.js';
 
 await connectDB();
 
@@ -11,14 +12,21 @@ new Worker(
   async (task) => {
     const { jobId } = task.data;
 
-    await SearchJob.findByIdAndUpdate(jobId, { status: 'RUNNING' });
+    const job = await SearchJob.findByIdAndUpdate(jobId, { status: 'RUNNING' }, { new: true });
     console.log('Job shuru:', jobId);
 
-    // Abhi nakli kaam: 5 second ruko. Asli discovery baad mein yahan aayegi.
-    await new Promise((r) => setTimeout(r, 5000));
+    try {
+      // Step 1: Discovery (asli). Inspection abhi nahi bana.
+      const businessIds = await discoverForJob(job);
+      console.log('Discovery khatam, candidates:', businessIds.length);
 
-    await SearchJob.findByIdAndUpdate(jobId, { status: 'COMPLETED' });
-    console.log('Job khatam:', jobId);
+      // TODO: Inspector Tier 1 yahan lagega. Tab tak job COMPLETED hoti hai
+      // (acceptedCount 0 rahega, kyunke koi lead accept nahi hui).
+      await SearchJob.findByIdAndUpdate(jobId, { status: 'COMPLETED' });
+    } catch (err) {
+      console.error('Job fail:', jobId, err.message);
+      await SearchJob.findByIdAndUpdate(jobId, { status: 'FAILED', shortfall: err.message });
+    }
   },
   { connection }
 );
