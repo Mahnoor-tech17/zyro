@@ -1,6 +1,18 @@
 import mongoose from 'mongoose';
 
+let connecting = null;
+
 export async function connectDB() {
-  await mongoose.connect(process.env.MONGO_URI);
-  console.log('MongoDB connect ho gaya');
+  if (mongoose.connection.readyState === 1) return;
+
+  if (!connecting) {
+    connecting = mongoose
+      .connect(process.env.MONGO_URI)
+      .then(() => console.log('MongoDB connect ho gaya'))
+      .catch((err) => {
+        connecting = null;
+        throw err;
+      });
+  }
+  await connecting;
 }

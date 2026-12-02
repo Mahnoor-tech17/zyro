@@ -8,31 +8,43 @@ import jobRoutes from './routes/jobRoutes.js';
 
 const app = express();
 
-// Production mein Vercel/Render jaise proxy ke peeche chalte hain.
-// Is ke baghair login rate limit sahi user ko pehchan nahi pata.
+// Vercel proxy ke peeche rate-limit aur secure cookie sahi chalne ke liye
 app.set('trust proxy', 1);
 
 app.use(express.json());
 app.use(cookieParser());
 
+app.get('/', (req, res) => {
+  res.json({ success: true, message: 'Zyro Backend API is running' });
+});
+
 app.get('/health', (req, res) => {
   res.json({ ok: true });
+});
+
+// Vercel (serverless) par har request se pehle DB connect hona chahiye
+app.use('/api', async (req, res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch (err) {
+    console.error('DB connect fail:', err.message);
+    res.status(500).json({ error: 'DB_CONNECTION_FAILED' });
+  }
 });
 
 app.use('/api/auth', authRoutes);
 app.use('/api/markets', requireAuth, marketRoutes);
 app.use('/api/search-jobs', jobRoutes);
 
-const port = process.env.PORT || 4000;
-
-await connectDB();
-
-app.listen(port, () => {
-  console.log(`Server chal gaya: http://localhost:${port}`);
-});
-
-// Sirf ek server par deploy karna ho to RUN_WORKER=1 lagayein: worker isi process mein chalega.
-// Local par ya alag worker ke saath ye lagane ki zaroorat nahi.
-if (process.env.RUN_WORKER === '1') {
-  await import('./worker.js');
+// Local par server chalao, Vercel par nahi
+if (!process.env.VERCEL) {
+  const port = process.env.PORT || 4000;
+  await connectDB();
+  app.listen(port, () => {
+    console.log(`Server chal gaya: http://localhost:${port}`);
+  });
 }
+
+// Vercel ke liye zaroori
+export default app;
