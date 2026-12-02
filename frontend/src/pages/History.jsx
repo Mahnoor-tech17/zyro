@@ -1,9 +1,9 @@
 import { Link, useNavigate } from 'react-router-dom';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { RotateCw } from 'lucide-react';
+import { Download, RotateCw, Trash2 } from 'lucide-react';
 import { http } from '../lib/http.js';
-import { STATUS_LABEL, STATUS_TONE, formatDate, humanNiche } from '../lib/format.js';
+import { STATUS_LABEL, STATUS_TONE, formatDate, humanNiche, isActive } from '../lib/format.js';
 import Badge from '../components/ui/Badge.jsx';
 import Button from '../components/ui/Button.jsx';
 import { cardCls } from '../components/ui/styles.js';
@@ -12,6 +12,7 @@ const newKey = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.
 
 export default function History() {
   const nav = useNavigate();
+  const qc = useQueryClient();
   const jobsQ = useQuery({
     queryKey: ['jobs'],
     queryFn: () => http.get('/search-jobs').then((r) => r.data),
@@ -32,6 +33,27 @@ export default function History() {
     },
     onError: () => toast.error('Could not start the search again.'),
   });
+
+  const remove = useMutation({
+    mutationFn: (job) => http.delete(`/search-jobs/${job._id}`),
+    onSuccess: () => {
+      toast.success('Search deleted');
+      qc.invalidateQueries({ queryKey: ['jobs'] });
+    },
+    onError: (err) =>
+      toast.error(
+        err.response?.data?.error === 'JOB_ACTIVE'
+          ? 'This search is still running. Delete it once it finishes.'
+          : 'Could not delete the search.'
+      ),
+  });
+
+  function confirmDelete(job) {
+    const ok = window.confirm(
+      `Delete "${humanNiche(job.niche)} in ${job.country}" and its ${job.acceptedCount} leads? This cannot be undone.`
+    );
+    if (ok) remove.mutate(job);
+  }
 
   if (jobsQ.isLoading) return <p className="text-muted">Loading history…</p>;
   if (jobsQ.isError) return <p className="text-danger">History could not be loaded.</p>;
@@ -68,10 +90,33 @@ export default function History() {
                   leads, {job.cities.length} {job.cities.length === 1 ? 'city' : 'cities'}, {formatDate(job.createdAt)}
                 </p>
               </Link>
-              <Button variant="secondary" onClick={() => rerun.mutate(job)} disabled={rerun.isPending}>
-                <RotateCw size={16} />
-                Run again
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                {job.acceptedCount > 0 && (
+                  <a
+                    href={`${http.defaults.baseURL}/search-jobs/${job._id}/export.csv`}
+                    className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-line bg-raised px-4 text-sm font-medium text-ink transition-colors hover:border-muted"
+                  >
+                    <Download size={16} />
+                    CSV
+                  </a>
+                )}
+                <Button variant="secondary" onClick={() => rerun.mutate(job)} disabled={rerun.isPending}>
+                  <RotateCw size={16} />
+                  Run again
+                </Button>
+                {!isActive(job.status) && (
+                  <Button
+                    variant="secondary"
+                    className="hover:border-danger hover:text-danger"
+                    onClick={() => confirmDelete(job)}
+                    disabled={remove.isPending}
+                    aria-label={`Delete ${humanNiche(job.niche)} in ${job.country}`}
+                  >
+                    <Trash2 size={16} />
+                    Delete
+                  </Button>
+                )}
+              </div>
             </li>
           ))}
         </ul>

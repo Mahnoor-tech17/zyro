@@ -3,6 +3,8 @@ import mongoose from 'mongoose';
 import { z } from 'zod';
 import { requireAuth } from './authRoutes.js';
 import SearchJob from '../models/SearchJob.js';
+import Lead from '../models/Lead.js';
+import { parsePhoneNumberFromString } from 'libphonenumber-js';
 import CountryNiche from '../models/CountryNiche.js';
 import City from '../models/City.js';
 import { searchQueue } from '../queue.js';
@@ -90,6 +92,89 @@ router.get('/:id', async (req, res) => {
   const job = await SearchJob.findById(req.params.id).lean();
   if (!job) return res.status(404).json({ error: 'NOT_FOUND' });
   res.json(job);
+});
+
+// Job aur us ki leads hata do. Queue mein ya chalti hui job nahi hat sakti.
+router.delete('/:id', async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(400).json({ error: 'INVALID_ID' });
+  }
+  const job = await SearchJob.findById(req.params.id, 'status').lean();
+  if (!job) return res.status(404).json({ error: 'NOT_FOUND' });
+  if (job.status === 'QUEUED' || job.status === 'RUNNING') {
+    return res.status(409).json({ error: 'JOB_ACTIVE' });
+  }
+  await Lead.deleteMany({ jobId: req.params.id });
+  await SearchJob.deleteOne({ _id: req.params.id });
+  res.json({ ok: true });
+});
+
+// ---- Leads aur CSV export ----
+
+// Ek job ki leads (JSON)
+router.get('/:id/leads', async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(400).json({ error: 'INVALID_ID' });
+  }
+  const leads = await Lead.find({ jobId: req.params.id }).sort({ hotLead: -1, createdAt: 1 }).lean();
+  res.json(leads);
+});
+
+// CSV mein formula injection se bachao: =, +, -, @ se shuru hone wali text ke aage ' lagao.
+// Sirf saaf phone number (digits, +, space, -) ko chhoot di jati hai.
+const PHONE_SAFE = /^\+?\d[\d\s-]{5,}$/;
+function csvCell(value) {
+  let v = value === null || value === undefined ? '' : String(value);
+  if (/^[=+\-@\t\r]/.test(v) && !PHONE_SAFE.test(v)) v = `'${v}`;
+  return `"${v.replace(/"/g, '""')}"`;
+}
+
+function prettyPhone(e164) {
+  if (!e164) return '';
+  const p = parsePhoneNumberFromString(e164);
+  return p ? p.formatInternational() : e164;
+}
+
+const CSV_COLUMNS = [
+  ['Name', (l) => l.name],
+  ['City', (l) => l.city],
+  ['Country', (l) => l.country],
+  ['Niche', (l) => l.niche],
+  ['WhatsApp number', (l) => prettyPhone(l.whatsappNumber)],
+  ['WhatsApp link', (l) => (l.whatsappNumber ? `https://wa.me/${l.whatsappNumber.replace(/\D/g, '')}` : '')],
+  ['WhatsApp status', (l) => l.whatsappStatus],
+  ['WhatsApp type', (l) => l.whatsappType],
+  ['Chatbot', (l) => l.chatbot],
+  ['Chatbot vendor', (l) => l.chatbotVendor],
+  ['Website', (l) => l.website],
+  ['Has website', (l) => l.hasWebsite],
+  ['Google phone', (l) => l.phone],
+  ['Address', (l) => l.address],
+  ['Hot lead', (l) => (l.hotType ? `Hot ${l.hotType}` : '')],
+  ['Confidence', (l) => l.confidence],
+  ['WhatsApp source URL', (l) => l.whatsappSourceUrl],
+];
+
+// CSV download. Pehli dafa export hone par exportedAt lag jata hai ("Exclude exported" filter ke liye).
+router.get('/:id/export.csv', async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(400).json({ error: 'INVALID_ID' });
+  }
+  const job = await SearchJob.findById(req.params.id, 'country niche').lean();
+  if (!job) return res.status(404).json({ error: 'NOT_FOUND' });
+
+  const leads = await Lead.find({ jobId: req.params.id }).sort({ hotLead: -1, createdAt: 1 }).lean();
+
+  const lines = [CSV_COLUMNS.map(([h]) => csvCell(h)).join(',')];
+  for (const l of leads) lines.push(CSV_COLUMNS.map(([, get]) => csvCell(get(l))).join(','));
+
+  await Lead.updateMany({ jobId: req.params.id, exportedAt: null }, { exportedAt: new Date() });
+
+  const filename = `zyro-${job.country}-${job.niche}-${req.params.id.slice(-6)}.csv`.toLowerCase();
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  // BOM: Excel mein Arabic/Urdu naam sahi dikhein
+  res.send('\ufeff' + lines.join('\r\n') + '\r\n');
 });
 
 export default router;

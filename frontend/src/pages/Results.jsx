@@ -1,6 +1,6 @@
 import { Link, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, Download } from 'lucide-react';
 import { http } from '../lib/http.js';
 import {
   REJECT_LABEL,
@@ -8,7 +8,6 @@ import {
   STATUS_TONE,
   STOP_LABEL,
   formatDate,
-  formatUsd,
   humanNiche,
   isActive,
 } from '../lib/format.js';
@@ -20,6 +19,66 @@ function Stat({ label, value }) {
     <div>
       <dt className="text-sm text-muted">{label}</dt>
       <dd className="mt-0.5 font-mono text-xl">{value}</dd>
+    </div>
+  );
+}
+
+const WA_TONE = { CONFIRMED: 'ok', PROBABLE: 'warn' };
+const YESNO_TONE = { YES: 'danger', NO: 'ok', UNKNOWN: 'neutral' };
+
+function siteLabel(url) {
+  if (!url) return null;
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return url;
+  }
+}
+
+function LeadsTable({ leads }) {
+  return (
+    <div className="mt-4 overflow-x-auto">
+      <table className="w-full min-w-[720px] text-left text-sm">
+        <thead className="text-muted">
+          <tr className="border-b border-line">
+            <th className="py-2 pr-4 font-medium">Business</th>
+            <th className="py-2 pr-4 font-medium">WhatsApp</th>
+            <th className="py-2 pr-4 font-medium">Type</th>
+            <th className="py-2 pr-4 font-medium">Chatbot</th>
+            <th className="py-2 font-medium">Website</th>
+          </tr>
+        </thead>
+        <tbody>
+          {leads.map((l) => (
+            <tr key={l._id} className="border-b border-line/60 align-top">
+              <td className="py-3 pr-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium">{l.name}</span>
+                  {l.hotType && <Badge tone="accent">Hot {l.hotType}</Badge>}
+                </div>
+                <div className="text-muted">{l.city}</div>
+              </td>
+              <td className="py-3 pr-4">
+                <div className="font-mono">{l.whatsappNumber || '-'}</div>
+                {l.whatsappStatus && <Badge tone={WA_TONE[l.whatsappStatus] || 'neutral'}>{l.whatsappStatus.toLowerCase()}</Badge>}
+              </td>
+              <td className="py-3 pr-4 text-muted">{l.whatsappType ? l.whatsappType.toLowerCase() : '-'}</td>
+              <td className="py-3 pr-4">
+                {l.chatbot ? <Badge tone={YESNO_TONE[l.chatbot] || 'neutral'}>{l.chatbot.toLowerCase()}</Badge> : '-'}
+              </td>
+              <td className="py-3">
+                {siteLabel(l.website) ? (
+                  <a href={l.website} target="_blank" rel="noreferrer" className="text-accent hover:underline">
+                    {siteLabel(l.website)}
+                  </a>
+                ) : (
+                  <span className="text-muted">No website</span>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -37,6 +96,14 @@ export default function Results() {
     queryKey: ['countries'],
     queryFn: () => http.get('/markets/countries').then((r) => r.data),
     staleTime: Infinity,
+  });
+
+  const leadsQ = useQuery({
+    queryKey: ['leads', id],
+    queryFn: () => http.get(`/search-jobs/${id}/leads`).then((r) => r.data),
+    enabled: !!jobQ.data,
+    // Job chal rahi ho to leads bhi taaza hoti rahein
+    refetchInterval: () => (isActive(jobQ.data?.status) ? 4000 : false),
   });
 
   if (jobQ.isLoading) return <p className="text-muted">Loading search…</p>;
@@ -98,10 +165,9 @@ export default function Results() {
         {job.status === 'QUEUED' && <p className="mt-3 text-sm text-muted">Waiting for the worker to pick this up.</p>}
         {job.status === 'RUNNING' && <p className="mt-3 text-sm text-muted">Checking websites for WhatsApp numbers…</p>}
 
-        <dl className="mt-6 grid grid-cols-2 gap-5 border-t border-line pt-5 sm:grid-cols-3">
+        <dl className="mt-6 grid grid-cols-2 gap-5 border-t border-line pt-5">
           <Stat label="Businesses found" value={job.candidatesSeen} />
           <Stat label="Websites checked" value={job.inspectedCount || 0} />
-          <Stat label="Search cost (est.)" value={formatUsd(job.costUsd)} />
         </dl>
       </section>
 
@@ -141,10 +207,28 @@ export default function Results() {
       )}
 
       <section className={`${cardCls} mt-6`}>
-        <h2 className="font-display text-lg font-medium">Leads</h2>
-        <p className="mt-2 text-sm text-muted">
-          The leads table, filters and CSV/XLSX export will appear here once the leads API is connected.
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="font-display text-lg font-medium">
+            Leads <span className="font-mono text-muted">({(leadsQ.data || []).length})</span>
+          </h2>
+          {(leadsQ.data || []).length > 0 && (
+            <a
+              href={`${http.defaults.baseURL}/search-jobs/${id}/export.csv`}
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-accent px-4 text-sm font-medium text-canvas transition-colors hover:brightness-95"
+            >
+              <Download size={16} />
+              Download CSV
+            </a>
+          )}
+        </div>
+        {leadsQ.isLoading && <p className="mt-2 text-sm text-muted">Loading leads…</p>}
+        {leadsQ.isError && <p className="mt-2 text-sm text-danger">Leads could not be loaded.</p>}
+        {leadsQ.data && leadsQ.data.length === 0 && (
+          <p className="mt-2 text-sm text-muted">
+            {isActive(job.status) ? 'Leads will appear here as they are found.' : 'No leads were found for this search.'}
+          </p>
+        )}
+        {leadsQ.data && leadsQ.data.length > 0 && <LeadsTable leads={leadsQ.data} />}
       </section>
     </div>
   );
