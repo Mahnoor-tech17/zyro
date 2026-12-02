@@ -1,4 +1,4 @@
-import { parsePhoneNumberFromString } from 'libphonenumber-js';
+import { parsePhoneNumberFromString } from 'libphonenumber-js/max';
 import Inspection from '../../models/Inspection.js';
 import { fetchSite } from './tier1.js';
 import { extractWhatsapp } from './rules/whatsapp.js';
