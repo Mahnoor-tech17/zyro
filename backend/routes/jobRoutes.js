@@ -7,7 +7,7 @@ import Lead from '../models/Lead.js';
 import { parsePhoneNumberFromString } from 'libphonenumber-js';
 import CountryNiche from '../models/CountryNiche.js';
 import City from '../models/City.js';
-import { searchQueue } from '../queue.js';
+import { runStep } from '../workers/orchestrator.js';
 
 const router = Router();
 router.use(requireAuth); // is file ke saare routes login maangte hain
@@ -74,8 +74,16 @@ router.post('/', async (req, res) => {
   const job = await SearchJob.create({
     country, niche, cities, leadCount, filters, idempotencyKey: key || undefined,
   });
-    await searchQueue.add('search', { jobId: job._id.toString() });
   res.status(201).json(job);
+});
+
+// Job ka agla hissa chalao (frontend baar baar bulata hai)
+router.post('/:id/run', async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(400).json({ error: 'INVALID_ID' });
+  }
+  await runStep(req.params.id);
+  res.json({ ok: true });
 });
 
 // History

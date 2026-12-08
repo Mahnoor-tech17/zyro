@@ -20,6 +20,13 @@ const schema = new mongoose.Schema(
     shortfall: { type: String, default: '' },
     costUsd: { type: Number, default: 0 },
     idempotencyKey: { type: String },
+    // Hisson mein chalane ke liye: kahan tak pohanche
+    cityIndex: { type: Number, default: 0 },
+    pageToken: { type: String, default: '' },
+    requests: { type: Number, default: 0 },
+    pending: { type: [String], default: [] },
+    seenIds: { type: [String], default: [] },
+    lockedUntil: { type: Date, default: null },
   },
   { timestamps: true }
 );

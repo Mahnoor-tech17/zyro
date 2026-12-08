@@ -94,7 +94,7 @@ export default function History() {
                 {job.acceptedCount > 0 && (
                   <a
                     href={`${http.defaults.baseURL}/search-jobs/${job._id}/export.csv`}
-                    className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-line bg-raised px-4 text-sm font-medium text-ink transition-colors hover:border-muted"
+                    className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-line bg-surface px-4 text-sm font-semibold text-ink transition-colors hover:border-accent/50 hover:bg-accent-soft"
                   >
                     <Download size={16} />
                     CSV

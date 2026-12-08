@@ -60,10 +60,10 @@ export default function CityPicker({ country, value, onChange }) {
               type="button"
               onClick={() => toggle(name)}
               aria-label={`Remove ${name}`}
-              className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-line bg-raised px-3 text-sm hover:border-muted"
+              className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-accent/30 bg-accent-soft px-3 text-sm font-medium text-accent hover:border-accent"
             >
               {name}
-              <X size={14} className="text-muted" />
+              <X size={14} />
             </button>
           ))}
           <button type="button" onClick={() => onChange([])} className="px-2 text-sm text-muted hover:text-ink">

@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, Download } from 'lucide-react';
@@ -50,7 +51,7 @@ function LeadsTable({ leads }) {
         </thead>
         <tbody>
           {leads.map((l) => (
-            <tr key={l._id} className="border-b border-line/60 align-top">
+            <tr key={l._id} className="border-b border-line/60 align-top transition-colors hover:bg-accent-soft/50">
               <td className="py-3 pr-4">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium">{l.name}</span>
@@ -106,6 +107,22 @@ export default function Results() {
     refetchInterval: () => (isActive(jobQ.data?.status) ? 4000 : false),
   });
 
+  // Jab tak job active hai, ek ke baad ek hissa chalate raho
+  const active = !!jobQ.data && isActive(jobQ.data.status);
+  useEffect(() => {
+    if (!active) return;
+    let stopped = false;
+    (async () => {
+      while (!stopped) {
+        await http.post(`/search-jobs/${id}/run`).catch(() => {});
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+    })();
+    return () => {
+      stopped = true;
+    };
+  }, [id, active]);
+
   if (jobQ.isLoading) return <p className="text-muted">Loading search…</p>;
   if (jobQ.isError || !jobQ.data) {
     return (
@@ -144,7 +161,7 @@ export default function Results() {
       {/* Yield meter: is page ki sab se zaroori cheez */}
       <section className={`${cardCls} mt-6`}>
         <div className="flex items-baseline gap-2">
-          <span className="font-display text-5xl font-bold tracking-tight">{job.acceptedCount}</span>
+          <span className="font-display text-5xl font-bold tracking-tight text-accent">{job.acceptedCount}</span>
           <span className="text-lg text-muted">
             of <span className="font-mono">{job.leadCount}</span> leads found
           </span>
@@ -162,7 +179,7 @@ export default function Results() {
             style={{ width: `${pct}%` }}
           />
         </div>
-        {job.status === 'QUEUED' && <p className="mt-3 text-sm text-muted">Waiting for the worker to pick this up.</p>}
+        {job.status === 'QUEUED' && <p className="mt-3 text-sm text-muted">Starting the search. Keep this page open.</p>}
         {job.status === 'RUNNING' && <p className="mt-3 text-sm text-muted">Checking websites for WhatsApp numbers…</p>}
 
         <dl className="mt-6 grid grid-cols-2 gap-5 border-t border-line pt-5">
@@ -214,7 +231,7 @@ export default function Results() {
           {(leadsQ.data || []).length > 0 && (
             <a
               href={`${http.defaults.baseURL}/search-jobs/${id}/export.csv`}
-              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-accent px-4 text-sm font-medium text-canvas transition-colors hover:brightness-95"
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-accent px-4 text-sm font-semibold text-on-accent shadow-sm transition-all hover:brightness-110"
             >
               <Download size={16} />
               Download CSV

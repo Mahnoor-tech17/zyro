@@ -1,6 +1,5 @@
 import Business from '../../models/Business.js';
 import City from '../../models/City.js';
-import SearchJob from '../../models/SearchJob.js';
 import provider from './providers/googlePlaces.js';
 import { parseWebsite } from '../../utils/domain.js';
 import { normalizePhone } from '../../utils/phone.js';
@@ -14,7 +13,7 @@ const COST_PER_REQUEST_USD = 0.035;
 const keywordFor = (niche) => niche.toLowerCase().replace(/_/g, ' ');
 
 // Candidate ko Business mein daalo. Pehle se ho to wahi wapas do (dedup).
-async function saveCandidate(c, job) {
+export async function saveCandidate(c, job) {
   const { website, canonicalDomain, instagramHandle } = parseWebsite(c.website);
   const phone = normalizePhone(c.phone, job.country);
 
@@ -54,60 +53,39 @@ async function saveCandidate(c, job) {
   }
 }
 
-// Ek ek page ke candidates (Business ids ki list) yield karta hai. Orchestrator unhein inspect karta hai
-// aur agar leads kam hon tabhi agla page mangta hai (yahi "yield loop" hai).
-// state mein wajah likhta hai ke discovery kyun ruki: EXHAUSTED, REQUEST_CAP, CANDIDATE_CAP.
-export async function* discoverBatches(job, state = {}) {
-  const keyword = keywordFor(job.niche);
+// Sirf ek page lao (current city ka). job.cityIndex aur job.pageToken aage barhata hai.
+export async function discoverPage(job) {
   const maxCandidates = MAX_CANDIDATE_MULTIPLIER * job.leadCount;
-  const seen = new Set();
-  let requests = 0;
-  state.stopReason = 'EXHAUSTED';
+  if (job.requests >= MAX_REQUESTS_PER_JOB) return 'REQUEST_CAP';
+  if (job.seenIds.length >= maxCandidates) return 'CANDIDATE_CAP';
+  if (job.cityIndex >= job.cities.length) return 'EXHAUSTED';
 
-  for (const cityName of job.cities) {
-    const city = await City.findOne({ country: job.country, name: cityName }).sort({ population: -1 });
-    if (!city) continue;
-
-    let pageToken;
-    do {
-      if (requests >= MAX_REQUESTS_PER_JOB) {
-        state.stopReason = 'REQUEST_CAP';
-        return;
-      }
-
-      const { candidates, nextPageToken } = await provider.search({
-        city: { name: city.name, lat: city.lat, lng: city.lng },
-        keyword,
-        pageToken,
-      });
-      requests++;
-      state.requests = requests;
-
-      const batch = [];
-      let capped = false;
-      for (const c of candidates) {
-        const id = await saveCandidate(c, job);
-        if (id && !seen.has(String(id))) {
-          seen.add(String(id));
-          batch.push(id);
-        }
-        if (seen.size >= maxCandidates) {
-          capped = true;
-          break;
-        }
-      }
-
-      await SearchJob.updateOne(
-        { _id: job._id },
-        { $inc: { candidatesSeen: batch.length, costUsd: COST_PER_REQUEST_USD } }
-      );
-
-      if (batch.length) yield batch;
-      if (capped) {
-        state.stopReason = 'CANDIDATE_CAP';
-        return;
-      }
-      pageToken = nextPageToken;
-    } while (pageToken);
+  const city = await City.findOne({ country: job.country, name: job.cities[job.cityIndex] }).sort({ population: -1 });
+  if (!city) {
+    job.cityIndex += 1;
+    return null;
   }
+
+  const { candidates, nextPageToken } = await provider.search({
+    city: { name: city.name, lat: city.lat, lng: city.lng },
+    keyword: keywordFor(job.niche),
+    pageToken: job.pageToken || undefined,
+  });
+
+  const seen = new Set(job.seenIds);
+  for (const c of candidates) {
+    if (seen.size >= maxCandidates) break;
+    const id = await saveCandidate(c, job);
+    if (id && !seen.has(String(id))) {
+      seen.add(String(id));
+      job.pending.push(String(id));
+      job.candidatesSeen += 1;
+    }
+  }
+  job.seenIds = [...seen];
+  job.requests += 1;
+  job.costUsd += COST_PER_REQUEST_USD;
+  job.pageToken = nextPageToken || '';
+  if (!nextPageToken) job.cityIndex += 1;
+  return null;
 }

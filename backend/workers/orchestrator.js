@@ -2,11 +2,11 @@ import SearchJob from '../models/SearchJob.js';
 import Business from '../models/Business.js';
 import Lead from '../models/Lead.js';
 import ChatbotSignature from '../models/ChatbotSignature.js';
-import { discoverBatches } from './discovery/discover.js';
+import { discoverPage } from './discovery/discover.js';
 import { inspectBusiness } from './inspector/inspect.js';
 import { judge, hotTypeOf, confidenceOf } from './accept.js';
 
-const INSPECT_CONCURRENCY = Number(process.env.INSPECT_CONCURRENCY) || 5;
+const BATCH_SIZE = Number(process.env.INSPECT_CONCURRENCY) || 5;
 
 const REASON_TEXT = {
   NO_WHATSAPP: 'WhatsApp number nahi mila',
@@ -23,15 +23,6 @@ const STOP_TEXT = {
   REQUEST_CAP: 'Google requests ki hadd poori ho gayi',
   CANDIDATE_CAP: 'candidates ki hadd poori ho gayi',
 };
-
-// items ko size ke hisaab se ek saath chalata hai
-async function pool(items, size, fn) {
-  let i = 0;
-  const workers = Array.from({ length: Math.min(size, items.length) }, async () => {
-    while (i < items.length) await fn(items[i++]);
-  });
-  await Promise.all(workers);
-}
 
 async function reject(jobId, reason) {
   await SearchJob.updateOne({ _id: jobId }, { $inc: { inspectedCount: 1, [`rejections.${reason}`]: 1 } });
@@ -107,42 +98,52 @@ function shortfallText(job) {
   return `${job.acceptedCount} of ${job.leadCount} mili: ${stop}.${top.length ? ' Reject: ' + top.join(', ') + '.' : ''}`;
 }
 
-export async function runJob(jobId) {
-  const job = await SearchJob.findByIdAndUpdate(jobId, { status: 'RUNNING' }, { new: true });
-  if (!job) throw new Error('JOB_NOT_FOUND');
-  console.log('Job shuru:', jobId, `(${job.leadCount} leads, ${job.country}/${job.niche})`);
+async function finish(jobId, stopReason) {
+  const done = await SearchJob.findById(jobId).lean();
+  const complete = done.acceptedCount >= done.leadCount;
+  await SearchJob.updateOne(
+    { _id: jobId, status: 'RUNNING' },
+    {
+      status: complete ? 'COMPLETED' : 'PARTIAL',
+      stopReason,
+      shortfall: complete ? '' : shortfallText({ ...done, stopReason }),
+    }
+  );
+}
 
-  const signatures = await ChatbotSignature.find({ enabled: true }).lean();
-  const state = {};
-  let full = false;
-  let cancelled = false;
+// Job ka ek chhota hissa: ya Google se ek page, ya kuch businesses ki checking.
+export async function runStep(jobId) {
+  // Lock: do requests ek saath ek hi hissa na chalayein
+  const job = await SearchJob.findOneAndUpdate(
+    {
+      _id: jobId,
+      status: { $in: ['QUEUED', 'RUNNING'] },
+      $or: [{ lockedUntil: null }, { lockedUntil: { $lt: new Date() } }],
+    },
+    { status: 'RUNNING', lockedUntil: new Date(Date.now() + 2 * 60 * 1000) },
+    { new: true }
+  );
+  if (!job) return;
 
-  for await (const ids of discoverBatches(job, state)) {
-    const fresh = await SearchJob.findById(jobId, 'status').lean();
-    if (fresh.status === 'CANCELLED') {
-      cancelled = true;
-      break;
+  try {
+    if (!job.pending.length) {
+      const stop = await discoverPage(job);
+      await job.save();
+      if (stop) await finish(jobId, stop);
+      return;
     }
 
-    await pool(ids, INSPECT_CONCURRENCY, async (id) => {
-      if (full) return;
-      const r = await processOne(job, id, signatures);
-      if (r === 'full') full = true;
-    });
+    const signatures = await ChatbotSignature.find({ enabled: true }).lean();
+    const ids = job.pending.slice(0, BATCH_SIZE);
+    await Promise.all(ids.map((id) => processOne(job, id, signatures)));
+    await SearchJob.updateOne({ _id: jobId }, { $pull: { pending: { $in: ids } } });
 
     const now = await SearchJob.findById(jobId, 'acceptedCount').lean();
-    console.log(`  accepted ${now.acceptedCount}/${job.leadCount}`);
-    if (full || now.acceptedCount >= job.leadCount) break; // kaafi leads mil gayin
+    if (now.acceptedCount >= job.leadCount) await finish(jobId, '');
+  } catch (err) {
+    console.error('Job fail:', jobId, err.message);
+    await SearchJob.updateOne({ _id: jobId }, { status: 'FAILED', shortfall: err.message });
+  } finally {
+    await SearchJob.updateOne({ _id: jobId }, { lockedUntil: null });
   }
-
-  if (cancelled) return;
-
-  await SearchJob.updateOne({ _id: jobId }, { stopReason: state.stopReason || '' });
-  const done = await SearchJob.findById(jobId).lean();
-  if (done.acceptedCount >= done.leadCount) {
-    await SearchJob.updateOne({ _id: jobId }, { status: 'COMPLETED', shortfall: '' });
-  } else {
-    await SearchJob.updateOne({ _id: jobId }, { status: 'PARTIAL', shortfall: shortfallText(done) });
-  }
-  console.log('Job khatam:', jobId, `${done.acceptedCount}/${done.leadCount}`);
 }

@@ -4,8 +4,21 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#0A0A0B" />
+    <meta name="theme-color" content="#EDF3F6" />
     <title>Zyro Lead Finder</title>
+    <script>
+      // Page dikhne se pehle theme lagao, taake flash na ho
+      (function () {
+        var t = 'light';
+        try {
+          var s = localStorage.getItem('zyro-theme');
+          t = s === 'light' || s === 'dark' ? s : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        } catch (e) {}
+        document.documentElement.setAttribute('data-theme', t);
+        var m = document.querySelector('meta[name="theme-color"]');
+        if (m) m.setAttribute('content', t === 'dark' ? '#061219' : '#EDF3F6');
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>
